@@ -1,7 +1,7 @@
 # ww3-zcode-ext
 
 ww3 **智谱 ZCode（z.ai）** 渠道插件（`manifest.id = zcode`，命名空间前缀 ``zcode/`）。
-功能与登录范式的完整说明见 `protocol/docs/AUTH_FLOW.md` 与 `PLUGIN_PROTOCOL.md`（[ww3-protocol](https://github.com/wild-work3/ww3-protocol)）。
+认证范式及插件接口以独立的 [ww3-protocol 契约仓](https://github.com/wild-work3/ww3-protocol)为准（[AUTH_FLOW.md](https://github.com/wild-work3/ww3-protocol/blob/main/docs/AUTH_FLOW.md)、[PLUGIN_PROTOCOL.md](https://github.com/wild-work3/ww3-protocol/blob/main/docs/PLUGIN_PROTOCOL.md)）；本仓已内置协议实现，克隆本仓即可构建。
 
 | 项 | 值 |
 |---|---|
@@ -70,7 +70,14 @@ curl -L -o ww3-conformance.exe \
 构建/校验/提 PR **全部在 CI 完成**，本地不做交叉编译。
 注册表只强制要求 `repo` / `version` / `file` / `sha256`；准入摘要属**可选**信息。
 
-## 契约
+## 相关仓库与契约
+
+以下仓库提供主程序、规范和可选服务，**本插件构建不依赖其他仓库或插件**：
+
+- [主程序 wild-work3](https://github.com/wild-work3/wild-work3)：gateway / core 与官方样板插件。
+- [协议契约 ww3-protocol](https://github.com/wild-work3/ww3-protocol)：语言无关契约与 Go 参考实现；本仓 `internal/protocol/` 为自带副本。
+- [插件市场 ww3-ext-registry](https://github.com/wild-work3/ww3-ext-registry)：注册文件；也支持手动安装。
+- [契约验证工具 ww3-conformance](https://github.com/wild-work3/ww3-conformance)：独立自检 CLI，是否在发布流程使用由插件仓决定。
 
 - 插件协议：[`PLUGIN_PROTOCOL.md`](https://github.com/wild-work3/ww3-protocol/blob/main/docs/PLUGIN_PROTOCOL.md)
 - 对话流式契约：[`IPC_CHAT.md`](https://github.com/wild-work3/ww3-protocol/blob/main/docs/IPC_CHAT.md)
