@@ -33,6 +33,13 @@ env:
 
 jobs:
   # ---- 1. 六平台构建（每个平台一个 job，产物各自上传）----
+  #
+  # 注意：这里**不再有独立的 test job**。原因有两条，都是实测踩出来的：
+  #   ① tag↔版本一致性必须在构建后校验——入口不一定是模块根（chatgpt-cli 在 ./cmd/chatgpt），
+  #      `go run .` 在仓根会直接失败，把整个发布卡在门禁上；
+  #   ② 门禁若在 tag 之后才发现版本不符，tag 已经推出去了，重打还要删 tag，代价更高。
+  # vet/test 仍会在 ci.yml 里对每个 push 跑；发布前的一致性由 publish job 的
+  # 「校验产物齐备」步骤用 dist/manifest.json 判定（见下）。
   build:
     runs-on: ubuntu-latest
     strategy:
@@ -69,7 +76,7 @@ jobs:
 
   # ---- 2. 汇总发布 + 契约校验 + 注册表 PR ----
   publish:
-    needs: build
+    needs: [build]
     runs-on: ubuntu-latest
     env:
       # secrets 不能直接写在 step 的 if 里（if 不支持 secrets 上下文），先落到 env 再判空
@@ -100,8 +107,15 @@ jobs:
           id=$(sed -n 's/.*"id":[[:space:]]*"\([^"]*\)".*/\1/p' dist/manifest.json | head -1)
           ver=$(sed -n 's/.*"version":[[:space:]]*"\([^"]*\)".*/\1/p' dist/manifest.json | head -1)
           [ -n "$id" ] && [ -n "$ver" ] || { echo "manifest 缺 id/version"; exit 1; }
-          n=$(ls dist/"$id-$ver"-*.zip 2>/dev/null | wc -l)
-          [ "$n" -eq 6 ] || { echo "期望 6 个平台包，实际 $n 个"; exit 1; }
+          tag="${{ github.event.inputs.tag }}"
+          [ -n "$tag" ] || tag="$GITHUB_REF_NAME"
+          [[ "$tag" == v* ]] || tag="v$tag"
+          [ "$tag" = "v$ver" ] || { echo "tag $tag 与 manifest v$ver 不符"; exit 1; }
+          for os in windows linux darwin; do
+            for arch in amd64 arm64; do
+              [ -f "dist/$id-$ver-$os-$arch.zip" ] || { echo "缺少 $os/$arch 包"; exit 1; }
+            done
+          done
           echo "PLUGIN_ID=$id"   >> "$GITHUB_ENV"
           echo "PLUGIN_VER=$ver" >> "$GITHUB_ENV"
 

@@ -60,7 +60,7 @@ jobs:
           # 这里只断言关键字段齐全、id/version/平台与包名一致。
           man=dist/manifest.json
           [ -f "$man" ] || { echo "缺少 $man"; exit 1; }
-          for k in id version kind protocol capabilities; do
+          for k in id version protocol capabilities; do
             grep -q "\"$k\"" "$man" || { echo "manifest 缺字段: $k"; exit 1; }
           done
           id=$(sed -n 's/.*"id":[[:space:]]*"\([^"]*\)".*/\1/p' "$man" | head -1)
@@ -69,6 +69,11 @@ jobs:
           # 包名必须带平台后缀（W3-55）——同一版本 6 个平台各一个包，同名会互相覆盖
           pkg="dist/$id-$ver-${plat%%/*}-${plat##*/}.zip"
           [ -f "$pkg" ] || { echo "缺插件包 $pkg"; exit 1; }
+          # W3-58：安装树不再有 manifest.json，发布包里**只有可执行文件**。
+          # 断言「条目数 = 1」而不是比对文件名：交付物词干不一定等于插件 ID
+          # （chatgpt-cli / chatglm-cli 都是合法产物名），靠猜文件名会把自己卡死。
+          n=$(unzip -Z1 "$pkg" | grep -c .)
+          [ "$n" = "1" ] || { echo "插件包应只含 1 个文件，实际 $n 个: $(unzip -Z1 "$pkg")"; exit 1; }
           echo "manifest ok: id=$id version=$ver platform=$plat pkg=$(basename "$pkg")"
 
       - name: 产物摘要

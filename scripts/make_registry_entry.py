@@ -117,29 +117,31 @@ def build(man, arts, summary, repo, base, changelog):
     old_vers = {vkey(x): x for x in (old.get("versions") or [])}
 
     e = {
+        **old,  # 保留人工维护及未来新增的顶层字段
         "schema": SCHEMA,
         "id": pid,
-        "type": "hook" if man.get("kind") == "hook" else "channel",
+        # 新契约普通插件不分类；旧条目的 channel/hook 类型也不沿用。
+        "type": "plugin",
         "name": man.get("name") or pid,
         "description": man.get("description") or old.get("description") or "",
         "author": old.get("author") or "wild-work3",
         "repo": repo.rstrip("/"),
-        "status": old.get("status") or "verified",
+        # verified 只能由注册表维护者授予，新条目不能自授。
+        "status": old.get("status") or "unverified",
         "icon": man.get("icon") or old.get("icon") or "",
         "color": man.get("color") or old.get("color") or "",
     }
 
+    # 旧版摘要不能冒充新版产物的实测结果；没有新摘要就不展示。
+    e.pop("conformance", None)
+    e.pop("capabilities", None)
     # 准入摘要（可选）：直接搬 conformance-summary.json 里的两个子对象，
     # 形状与注册表字段完全一致（W3-51 §3.3 就是为此设计的）。
-    # 本次没有摘要就沿用旧的，而不是抹掉——摘要不该因为一次没跑就消失。
+    # 缺少本次摘要时省略，避免把旧版测试结果归到新版。
     if summary and summary.get("conformance"):
         e["conformance"] = summary["conformance"]
-    elif old.get("conformance"):
-        e["conformance"] = old["conformance"]
     if summary and summary.get("capabilities"):
         e["capabilities"] = summary["capabilities"]
-    elif old.get("capabilities"):
-        e["capabilities"] = old["capabilities"]
 
     # 同一版本的其它平台条目里带过的 changelog / gateway 门可以作为本平台默认值
     # （6 个平台写同一句说明、同一个版本门；人工只需要维护一条）
@@ -177,9 +179,10 @@ def build(man, arts, summary, repo, base, changelog):
               reverse=True)
     e["versions"] = [ordered(x, VER_ORDER) for x in vers]
 
-    # updated_at 只在版本条目真的变了时才刷新
-    same = bool(old.get("versions")) and old_vers.get(vkey(new_vers[0])) == new_vers[0] \
-        and all(old_vers.get(vkey(v)) == v for v in new_vers)
+    # updated_at 仅在条目内容发生变化时刷新
+    same = bool(old) and all(old_vers.get(vkey(v)) == v for v in new_vers) \
+        and all(old.get(k) == val for k, val in e.items() if k != "versions") \
+        and all(k in e or k == "updated_at" for k in old if k != "versions")
     e["updated_at"] = (old.get("updated_at") if same else
                        datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
     return ordered({k: val for k, val in e.items() if val != ""}, TOP_ORDER)

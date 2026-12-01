@@ -1,7 +1,6 @@
 {
   "schema": 1,
   "id": "zcode",
-  "kind": "channel",
   "model": "zcode/GLM-5.3-Flash",
   "live_model": "zcode/GLM-5.3-Flash",
   "auth": {

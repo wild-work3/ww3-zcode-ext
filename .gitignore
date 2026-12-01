@@ -10,3 +10,6 @@ dist/
 /stat/
 /auths/
 __pycache__/
+
+# 本仓的开发期临时目录（含凭据备份，绝不入库）
+/temp/
