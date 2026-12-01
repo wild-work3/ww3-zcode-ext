@@ -1,18 +1,16 @@
-// Package plugin 提供插件进程的固定运行形态（W3-20 定案）：
+// Package plugin 提供插件进程的固定运行形态（W3-20/W3-65 定案）：
 //
-//	call   一次性调用：从 stdin 读一条 invoke，执行，写事件 + 一条 result，进程退出。
-//	stdio  常连：stdin/stdout 上跑 JSONL RPC 循环直到 stdin EOF。
+//	call   唯一形态：从 stdin 读一条 invoke，执行，逐帧写事件 + 一条 result，进程退出。
 //
-// 两种形态共用同一份 Registry（方法表），因此**不存在“CLI 专用捷径”**：
-// 命令行自测通过即等于协议通过（AGENTS §S）。
+// **只有一种形态**（W3-65）：早期的 `stdio` 常连形态已删除——它只有测试/调试用途，
+// 且名字与 core 自己的 IPC 形态混淆。同一份 Registry（方法表）只有 call 一个出口，
+// 因此**不存在“CLI 专用捷径”**：便利命令一律 spawn 自身 call 子进程，命令行自测通过
+// 即等于协议通过（AGENTS §S）。
 //
-// 谁用哪种形态（W3-20 定案）：
-//   - 渠道插件：两者都实现，但 core 一律用 call（一次请求一个进程，结束即回收，无常驻）。
-//   - 拦截器插件：每次对话都要用，由 core 按需拉起后**常驻**，走 stdio 反复 invoke。
-//
-// 为什么不常驻渠道插件：渠道的控制面调用是低频、离散的（查模型、刷 token、看余额），
-// 常驻进程要额外维护空闲回收/健康检查/版本切换后的一致性，收益远不抵复杂度；
-// 而进程启动成本本身应由**调用方的并发上限 + 间隔**消化（不能假定目标机器能 65ms 起一个进程）。
+// 为什么渠道与拦截器都一请求一进程（W3-20/W3-49 实测）：spawn ≈7ms 且与上游请求重叠、
+// 不在关键路径上；常驻单进程多路复用反而在并发下慢 1.15–1.22x（JSON 编解码挤一个 readLoop
+// + 一把 encoder 锁 + 一个 GC 堆），还要额外维护空闲回收/健康检查/版本切换后的一致性。
+// 双向流（hook.stream）不需要常连也能做：ServeOnce 对 duplex 方法自带读循环。
 package plugin
 
 import (
@@ -26,18 +24,20 @@ import (
 	"sync"
 	"time"
 
+	"wild-work3/zcode-ext/internal/protocol/cli"
 	"wild-work3/zcode-ext/internal/protocol/jsonl"
 	"wild-work3/zcode-ext/internal/protocol/meta"
 	"wild-work3/zcode-ext/internal/protocol/rpc"
 )
 
-// 运行形态常量（main 里分发子命令用）。
-const (
-	ModeCall  = "call"  // 一次性：一 invoke 一进程
-	ModeStdio = "stdio" // 常连：JSONL RPC 循环
-)
+// ModeCall 是唯一的运行形态（一 invoke 一进程）。
+//
+// 早期还有一个 ModeStdio（常连 JSONL RPC 循环），已按 W3-65 删除：core 从不使用它，
+// 唯一消费者是测试装置，且名字与 core 自身的 `ipc` 形态混淆。
+const ModeCall = "call"
 
-// Emit 推送增量事件。call 形态下事件同样会写出（保持两种形态行为一致）。
+// Emit 推送增量事件。事件必须逐条写出（不许攒到 result 里一起给）——
+// 下游网关是流式透传的，攒起来等于把流式退化成一次性。
 type Emit func(event string, payload any) error
 
 // Handler 处理一个控制面方法（不产生增量事件）。
@@ -55,6 +55,33 @@ type Registry struct {
 	plain  map[string]Handler
 	stream map[string]StreamHandler
 	duplex map[string]DuplexHandler
+	// trace 请求/响应落盘（W3-59，可为 nil）：在**统一出口**记录 invoke 参数、
+	// 每条 emit 的事件、result 与错误。放在这里而不是每个 handler 里各写一遍，
+	// 是为了保证「所有方法、两种运行形态」都被覆盖且口径一致。
+	trace *cli.Tracer
+}
+
+// SetTrace 注入请求/响应落盘器（nil = 关闭）。插件 main 里按 WW3_TRACE 决定。
+func (r *Registry) SetTrace(t *cli.Tracer) { r.trace = t }
+
+// traceResult 记一次方法调用的结果或错误。
+func (r *Registry) traceResult(method string, res jsonl.RawMessage, e *jsonl.ErrObj) {
+	if r.trace == nil {
+		return
+	}
+	if e != nil {
+		r.trace.Error(e.Kind, e.Scope, e.Message, map[string]any{"method": method})
+		return
+	}
+	r.trace.Resp(200, nil, res, map[string]any{"method": method, "result": true})
+}
+
+// traceReq 记一次方法调用的入参。
+func (r *Registry) traceReq(method string, params jsonl.RawMessage) {
+	if r.trace == nil {
+		return
+	}
+	r.trace.Req("IPC", method, nil, params)
 }
 
 // New 创建空方法表。
@@ -123,38 +150,10 @@ func (r *Registry) dispatch(ctx context.Context, method string, params jsonl.Raw
 	return nil, jsonl.Errorf("not_found", "request", "unknown method %s", method)
 }
 
-// ServeStdio 跑常连形态（stdio 命令）：直到 stdin EOF。
+// ServeOnce 跑 call 形态：读一条 invoke → 执行 → 逐帧写事件 + 一条 result → 返回。
 //
-// 每个 invoke 在独立 goroutine 中执行（chat.generate 会阻塞到整段流结束），
-// 在途上限由 rpc.Server 的 sem 做背压；EOF 后等在途完成，不截断已开始的流。
-func (r *Registry) ServeStdio(ctx context.Context, in io.Reader, out io.Writer) error {
-	s := rpc.NewServer(in, out)
-	for name, f := range r.plain {
-		f := f
-		s.Handle(name, func(ctx context.Context, p jsonl.RawMessage, _ *rpc.EventWriter) (jsonl.RawMessage, *jsonl.ErrObj) {
-			return runGuarded(func() (jsonl.RawMessage, *jsonl.ErrObj) { return f(ctx, p) })
-		})
-	}
-	for name, f := range r.stream {
-		f := f
-		s.Handle(name, func(ctx context.Context, p jsonl.RawMessage, ev *rpc.EventWriter) (jsonl.RawMessage, *jsonl.ErrObj) {
-			emit := Emit(func(event string, payload any) error { return ev.Event(event, payload) })
-			return runGuarded(func() (jsonl.RawMessage, *jsonl.ErrObj) { return f(ctx, p, emit) })
-		})
-	}
-	for name, f := range r.duplex {
-		f := f
-		s.HandleStream(name, func(ctx context.Context, p jsonl.RawMessage, st *rpc.Stream) (jsonl.RawMessage, *jsonl.ErrObj) {
-			return runGuarded(func() (jsonl.RawMessage, *jsonl.ErrObj) { return f(ctx, p, st) })
-		})
-	}
-	return s.Serve(ctx)
-}
-
-// ServeOnce 跑一次性形态（call 命令）：读一条 invoke → 执行 → 写事件 + 一条 result。
-//
-// 事件也写出去，是为了让同一方法在两种形态下行为一致——若 call 形态吞掉事件，
-// 流式方法就会“在 stdio 下能跑、在 call 下静默丢内容”，那才是最难查的 bug。
+// 事件必须逐条写出：若吞掉事件、只在 result 里给聚合结果，core 与 gateway 的流式透传
+// 就全废了（首字延迟 = 整段生成时长）。
 func (r *Registry) ServeOnce(ctx context.Context, in io.Reader, out io.Writer) error {
 	dec := jsonl.NewDecoder(in)
 	enc := jsonl.NewEncoder(out)
@@ -171,10 +170,14 @@ func (r *Registry) ServeOnce(ctx context.Context, in io.Reader, out io.Writer) e
 		if err != nil {
 			return err
 		}
+		if r.trace != nil {
+			r.trace.Frame(event, b) // 流式事件逐条落盘（排障看「上游到底回了什么」）
+		}
 		mu.Lock()
 		defer mu.Unlock()
 		return enc.Encode(&jsonl.Msg{V: 1, ID: m.ID, Op: jsonl.OpEvent, Event: event, Data: b})
 	})
+	r.traceReq(m.Method, m.Params)
 	// 双向流方法（W3-26）：同时启动一个读循环，把调用方回灌的事件送进 Stream。
 	// 必须在处理前就绪：调用方可能在 handler 还没跑起来时就开始喂上游事件。
 	var res jsonl.RawMessage
@@ -200,6 +203,13 @@ func (r *Registry) ServeOnce(ctx context.Context, in io.Reader, out io.Writer) e
 		res, e = runGuarded(func() (jsonl.RawMessage, *jsonl.ErrObj) { return r.dispatch(ctx, m.Method, m.Params, emit) })
 	}
 	ok := e == nil
+	if r.trace != nil {
+		if ok {
+			r.trace.Resp(200, nil, res, map[string]any{"method": m.Method, "result": true})
+		} else {
+			r.trace.Error(e.Kind, e.Scope, e.Message, map[string]any{"method": m.Method})
+		}
+	}
 	msg := &jsonl.Msg{V: 1, ID: m.ID, Op: jsonl.OpResult, OK: &ok}
 	if ok {
 		msg.Result = res
@@ -265,8 +275,8 @@ type Call struct {
 // cb.OnID 在 invoke 帧**写出之后**被调用（给出本次调用 id）；双向流可用 call.ID() 取。
 //
 // 这个顺序是契约：调用方拿到 id 就会开始回灌 push 帧，若 OnID 先于 send 触发，push 可能抢在
-// invoke 之前到达服务端，而服务端按 id 查在途流（rpc/server.go 的 s.live）查不到：
-// stdio 形态**静默丢帧**，call 形态直接报“一次性模式期望 op=invoke，收到 push”。
+// invoke 之前到达服务端，而 ServeOnce 读到的第一帧必须是 invoke：
+// 会直接报“一次性模式期望 op=invoke，收到 push”（早期常连形态下则是静默丢帧）。
 // （实测：8 路并发下事件数 294/287/296/298/299，期望 300。）
 func Start(ctx context.Context, spec Spec, method string, params any, cb *rpc.Callback) (*Call, error) {
 	if spec.Exe == "" {

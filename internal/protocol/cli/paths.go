@@ -6,17 +6,17 @@ import (
 	"strings"
 )
 
-// 数据目录子目录名（契约，见 protocol/docs/PLUGIN_CLI.md §5）。
+// 数据目录子目录名（契约，见 protocol/docs/PLUGIN_CLI.md §5；W3-58 起为共享数据根下的平铺目录）。
 const (
-	SubAuths = "auths"  // 凭据
-	SubLogs  = "logs"   // 日志
-	SubStat  = "stat"   // 渠道自记统计
+	SubAuths = "auths"  // 凭据（平铺，旧版 auths 直接可用）
+	SubLogs  = "logs"   // 日志（平铺，文件名前缀由插件自觉）
+	SubStat  = "stats"  // 统计（平铺；W3-58 改名，旧名 stat 已废除）
 	AuthsDir = SubAuths // 兼容别名
 )
 
-// ResolveData 决定插件数据目录（W3-21）：--data > $WW3_DATA > 可执行文件所在目录。
+// ResolveData 决定插件数据目录（W3-21/W3-58）：--data > $WW3_DATA > 可执行文件所在目录。
 //
-// core 永远显式传 --data（插件 exe 根目录，与旧版 wild-work.exe 同习惯）；
+// 集成运行时 core 永远显式传 --data（= 安装根下的 data 目录，所有插件共享）；
 // 手工调试不传时退回 exe 目录，**绝不退回 cwd**——旧版曾有凭据写到 cwd 的坑。
 func ResolveData(flagValue string) string {
 	if v := strings.TrimSpace(flagValue); v != "" {
@@ -45,6 +45,9 @@ func AuthPath(data, name string) string {
 }
 
 // LogPath 返回插件日志路径 <data>/logs/<name>.log（data 为空返回空串=只写 stderr）。
+//
+// W3-58：所有组件共享一个 logs 目录，文件名前缀即归属；**是否按日轮转由插件自己决定**，
+// 契约只要求“写进这里、前缀带自己身份”，不做强制命名。
 func LogPath(data, name string) string {
 	if data == "" {
 		return ""

@@ -149,6 +149,11 @@ type BeginResult struct {
 	CanPasteCallback bool `json:"can_paste_callback,omitempty"`
 	// NextPollMS 建议轮询间隔（毫秒）；0 = 由 core 用默认 2000ms。
 	NextPollMS int `json:"next_poll_ms,omitempty"`
+	// Fields 是需要用户在界面上补充输入的表单字段（JSON Schema 子集，与 auth.methods 的
+	// Method.Fields 同形）。`type=form` 的流程靠它渲染输入框——没有它前端就只能显示一句
+	// 提示，用户无处提交（W3-73 修的就是这个：form 登录在 UI 里从未跑通过）。
+	// 插件不回时，core 会从 auth.methods 的同名方法补上，不自己发明字段。
+	Fields map[string]any `json:"fields,omitempty"`
 }
 
 // StatusRequest auth.status 的请求体。

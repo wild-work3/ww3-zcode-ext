@@ -5,10 +5,12 @@
 // 「用量与流水 / 运行统计」需要这些**渠道事实**，而事实只有插件知道（W3-09
 // 「插件报告事实，core 执行策略」）。
 //
-// 落盘位置（W3-22 约定，插件 data 目录下）：
+// 落盘位置（W3-58 平铺约定，所有插件与 core 共用同一个 `<data>/stats/` 目录）：
 //
-//	<data>/stat/stats.jsonl   逐条流水（append-only，一行一条 Record）
-//	<data>/stat/daily.jsonl   按日聚合的派生视图（Append 时增量维护，可删可重建）
+//	<data>/stats/plugin@<插件>@<YYYYMMDD>.jsonl        逐条流水（append-only，一行一条 Record）
+//	<data>/stats/plugin-daily@<插件>@<YYYYMMDD>.json   按日聚合的派生视图（可删可重建）
+//
+// 分隔符用 `@`：渠道/插件 ID 允许 `-` 与 `_`，拿它们当分隔符会解析歧义。
 //
 // 编码约定：
 //   - 时间一律 RFC3339 本地时区字符串（插件机器时区即用户时区）；
@@ -24,6 +26,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -86,19 +89,63 @@ type Daily struct {
 	AvgTimeMs  int     `json:"avg_time_ms"`
 }
 
-// Store 是一个插件的统计目录（<data>/stat）。
-type Store struct{ Dir string }
+// FilePrefix / FileDailyPrefix / Sep 是平铺文件名约定（W3-58）。
+const (
+	FilePrefix      = "plugin"
+	FileDailyPrefix = "plugin-daily"
+	Sep             = "@"
+)
 
-// Open 返回统计仓库；dataDir 为空时返回 nil（插件未配置数据目录则不记流水）。
-func Open(dataDir string) *Store {
+// Store 是统计目录（<data>/stats，所有插件共享）。
+//
+// ID 是本插件 ID（用 OpenFor 设置）：写入用它做文件名归属，查询只读自己的文件。
+// 留空时退化为「按记录里的 Channel 字段归属」，便于 CLI 自测与跨插件合并读取。
+type Store struct {
+	Dir string
+	ID  string
+}
+
+// Open 返回未限定归属的统计仓库（按记录 Channel 判断归属）；dataDir 为空返回 nil。
+func Open(dataDir string) *Store { return openStore(dataDir, "") }
+
+// OpenFor 返回**限定到某插件**的统计仓库（推荐：写入归属固定，查询只读自己的文件）。
+func OpenFor(dataDir, pluginID string) *Store { return openStore(dataDir, pluginID) }
+
+func openStore(dataDir, pluginID string) *Store {
 	if dataDir == "" {
 		return nil
 	}
-	return &Store{Dir: filepath.Join(dataDir, "stat")}
+	return &Store{Dir: filepath.Join(dataDir, "stats"), ID: pluginID}
 }
 
-func (s *Store) statsPath() string { return filepath.Join(s.Dir, "stats.jsonl") }
-func (s *Store) dailyPath() string { return filepath.Join(s.Dir, "daily.jsonl") }
+// ownerOf 决定文件名归属：优先本实例 ID，其次记录里的 Channel。
+func (s *Store) ownerOf(r Record) string {
+	if s.ID != "" {
+		return s.ID
+	}
+	if r.Channel != "" {
+		return r.Channel
+	}
+	return "unknown"
+}
+
+// dayOfTS 取记录所属日期（YYYYMMDD 本地时区）；解析失败用今天。
+func dayOfTS(ts string) string {
+	if t, err := time.Parse(time.RFC3339, ts); err == nil {
+		return t.Local().Format("20060102")
+	}
+	return time.Now().Format("20060102")
+}
+
+// statsPath 某插件某日的流水文件。
+func (s *Store) statsPath(owner, day string) string {
+	return filepath.Join(s.Dir, FilePrefix+Sep+owner+Sep+day+".jsonl")
+}
+
+// dailyPath 某插件某日的派生聚合文件。
+func (s *Store) dailyPath(owner, day string) string {
+	return filepath.Join(s.Dir, FileDailyPrefix+Sep+owner+Sep+day+".json")
+}
 
 // Append 追加一条流水，并在每日文件里增量维护派生聚合。
 //
@@ -112,10 +159,11 @@ func (s *Store) Append(r Record) {
 		r.TS = time.Now().Format(time.RFC3339)
 	}
 	r = normalize(r)
-	if err := s.appendLine(s.statsPath(), r); err != nil {
+	owner, day := s.ownerOf(r), dayOfTS(r.TS)
+	if err := s.appendLine(s.statsPath(owner, day), r); err != nil {
 		return
 	}
-	s.mergeDaily(r)
+	s.mergeDaily(owner, day, r)
 }
 
 func (s *Store) appendLine(path string, v any) error {
@@ -137,16 +185,14 @@ func (s *Store) appendLine(path string, v any) error {
 	return f.Sync()
 }
 
-// mergeDaily 把一条流水并入按日聚合（读全量 → 改一条 → 原子重写）。
+// mergeDaily 把一条流水并入当日的派生聚合（读当日文件 → 改一条 → 原子重写）。
 //
-// daily.jsonl 只是派生视图：文件损坏就整份重建（Query 会兜住），不值得为它做增量日志。
-func (s *Store) mergeDaily(r Record) {
-	day := r.TS
-	if len(day) >= 10 {
-		day = day[:10]
-	}
+// 派生视图按日分文件（`plugin-daily@<id>@<day>.json`）：文件损坏就整份重建（读侧兜住），
+// 不值得为它做增量日志；按日分文件也避免「一天写一次就重写全部历史」。
+func (s *Store) mergeDaily(owner, day string, r Record) {
 	key := dailyKey(day, r)
-	rows := s.readDaily()
+	path := s.dailyPath(owner, day)
+	rows := readDailyFile(path)
 	hit := -1
 	for i := range rows {
 		if dailyKey(rows[i].Day, Record{Kind: rows[i].Kind, Channel: rows[i].Channel, Account: rows[i].Account, Model: rows[i].Model}) == key {
@@ -175,8 +221,8 @@ func (s *Store) mergeDaily(r Record) {
 	if r.TimeMs > 0 {
 		d.AvgTimeMs = (d.AvgTimeMs*(d.Requests-1) + r.TimeMs) / d.Requests
 	}
-	// 整份重写（原子）：行数 = 天数 × 渠道 × 模型，量级极小
-	tmp := s.dailyPath() + ".tmp"
+	// 整份重写（原子）：行数 = 当日该插件的渠道/模型组合数，量级极小
+	tmp := path + ".tmp"
 	f, err := os.Create(tmp)
 	if err != nil {
 		return
@@ -192,7 +238,7 @@ func (s *Store) mergeDaily(r Record) {
 	w.Flush()
 	f.Sync()
 	f.Close()
-	os.Rename(tmp, s.dailyPath())
+	os.Rename(tmp, path)
 }
 
 // normalize 统一「未上报」口径（W3-22 / W3-34）。
@@ -233,9 +279,9 @@ func max0(v int) int {
 	return v
 }
 
-// readDaily 读派生聚合文件（损坏/缺失返回空，不报错）。
-func (s *Store) readDaily() []Daily {
-	f, err := os.Open(s.dailyPath())
+// readDailyFile 读一个派生聚合文件（损坏/缺失返回空，不报错）。
+func readDailyFile(path string) []Daily {
+	f, err := os.Open(path)
 	if err != nil {
 		return nil
 	}
@@ -257,6 +303,9 @@ func (s *Store) readDaily() []Daily {
 }
 
 // Query 读最近 days 天的流水（days<=0 视为全部）。
+//
+// 平铺文件按文件名筛选：本实例声明了 ID 时只读 `plugin@<ID>@*`，
+// 否则（CLI/合并场景）读目录里所有 `plugin@*@*` 并保留各自归属。
 func (s *Store) Query(days int) []Record {
 	if s == nil {
 		return nil
@@ -265,39 +314,65 @@ func (s *Store) Query(days int) []Record {
 	if days > 0 {
 		cut = time.Now().AddDate(0, 0, -days)
 	}
-	f, err := os.Open(s.statsPath())
-	if err != nil {
-		return nil
-	}
-	defer f.Close()
 	var out []Record
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 64<<10), 8<<20)
-	for sc.Scan() {
-		line := sc.Bytes()
-		if len(line) == 0 {
+	for _, name := range s.files(FilePrefix) {
+		f, err := os.Open(filepath.Join(s.Dir, name))
+		if err != nil {
 			continue
 		}
-		var r Record
-		if json.Unmarshal(line, &r) != nil {
-			continue // 坏行跳过：强杀进程时最后一行可能只写了半截
-		}
-		if !cut.IsZero() {
-			if t, err := time.Parse(time.RFC3339, r.TS); err == nil && t.Before(cut) {
+		sc := bufio.NewScanner(f)
+		sc.Buffer(make([]byte, 64<<10), 8<<20)
+		for sc.Scan() {
+			line := sc.Bytes()
+			if len(line) == 0 {
 				continue
 			}
+			var r Record
+			if json.Unmarshal(line, &r) != nil {
+				continue // 坏行跳过：强杀进程时最后一行可能只写了半截
+			}
+			if !cut.IsZero() {
+				if t, err := time.Parse(time.RFC3339, r.TS); err == nil && t.Before(cut) {
+					continue
+				}
+			}
+			out = append(out, r)
 		}
-		out = append(out, r)
+		f.Close()
 	}
 	return out
 }
 
-// Daily 读派生聚合（可跨多个插件目录合并，见 QueryDailyDir）。
+// files 列出本实例关心的平铺文件名（按前缀；声明了 ID 时只包含自己的文件）。
+func (s *Store) files(prefix string) []string {
+	ents, err := os.ReadDir(s.Dir)
+	if err != nil {
+		return nil
+	}
+	want := prefix + Sep
+	if s.ID != "" {
+		want = prefix + Sep + s.ID + Sep
+	}
+	var out []string
+	for _, e := range ents {
+		if e.IsDir() || !strings.HasPrefix(e.Name(), want) {
+			continue
+		}
+		out = append(out, e.Name())
+	}
+	return out
+}
+
+// DailyRows 读派生聚合（本实例声明 ID 时只读自己的）。
 func (s *Store) DailyRows() []Daily {
 	if s == nil {
 		return nil
 	}
-	return s.readDaily()
+	var out []Daily
+	for _, name := range s.files(FileDailyPrefix) {
+		out = append(out, readDailyFile(filepath.Join(s.Dir, name))...)
+	}
+	return out
 }
 
 // Summary 是跨渠道合并后的统计摘要（面板直接渲染）。

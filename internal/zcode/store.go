@@ -243,6 +243,10 @@ func (s *Store) List() ([]*Auth, error) {
 			continue
 		}
 		name := strings.TrimSuffix(e.Name(), ".json")
+		// 共享 auths 目录，按前缀认领本插件凭据（W3-58）
+		if !strings.HasPrefix(name, AuthPrefix+"-") {
+			continue
+		}
 		a, err := s.Load(name)
 		if err != nil {
 			continue
