@@ -27,7 +27,7 @@ import (
 	"net/http"
 	"strings"
 
-	"wild-work3/zcode-ext/internal/protocol/meta"
+	"github.com/wild-work3/ww3-protocol/meta"
 )
 
 // Logf 包级日志出口（由 internal/channel 注入 cli.Logger；nil 时静默）。

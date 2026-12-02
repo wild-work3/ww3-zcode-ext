@@ -6,9 +6,9 @@ import (
 	"errors"
 	"time"
 
-	"wild-work3/zcode-ext/internal/protocol/chat"
-	"wild-work3/zcode-ext/internal/protocol/errkind"
-	"wild-work3/zcode-ext/internal/protocol/plugin"
+	"github.com/wild-work3/ww3-protocol/chat"
+	"github.com/wild-work3/ww3-protocol/errkind"
+	"github.com/wild-work3/ww3-protocol/plugin"
 	"wild-work3/zcode-ext/internal/zcode"
 )
 

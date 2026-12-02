@@ -6,7 +6,7 @@ import (
 	"io"
 	"sync"
 
-	"wild-work3/zcode-ext/internal/protocol/jsonl"
+	"github.com/wild-work3/ww3-protocol/jsonl"
 )
 
 // 双向流式调用（W3-26）：invoke 发出后，调用方与被调方都可以在同一 id 上继续写

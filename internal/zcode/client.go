@@ -51,8 +51,8 @@ import (
 	"sync"
 	"time"
 
-	"wild-work3/zcode-ext/internal/protocol/errkind"
-	"wild-work3/zcode-ext/internal/protocol/meta"
+	"github.com/wild-work3/ww3-protocol/errkind"
+	"github.com/wild-work3/ww3-protocol/meta"
 )
 
 // ErrClaimUnsupported 本渠道**不支持自动领取额度**。

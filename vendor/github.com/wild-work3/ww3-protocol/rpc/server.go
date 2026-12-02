@@ -7,7 +7,7 @@ import (
 	"io"
 	"sync"
 
-	"wild-work3/zcode-ext/internal/protocol/jsonl"
+	"github.com/wild-work3/ww3-protocol/jsonl"
 )
 
 // MethodFunc 处理一个 invoke。ctx 用于取消；params 是原始 JSON。

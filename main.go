@@ -25,9 +25,9 @@ import (
 	"time"
 
 	"wild-work3/zcode-ext/internal/channel"
-	"wild-work3/zcode-ext/internal/protocol/chat"
-	"wild-work3/zcode-ext/internal/protocol/cli"
-	"wild-work3/zcode-ext/internal/protocol/plugin"
+	"github.com/wild-work3/ww3-protocol/chat"
+	"github.com/wild-work3/ww3-protocol/cli"
+	"github.com/wild-work3/ww3-protocol/plugin"
 	"wild-work3/zcode-ext/internal/zcode"
 )
 

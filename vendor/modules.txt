@@ -1,0 +1,11 @@
+# github.com/wild-work3/ww3-protocol v1.2.0
+## explicit; go 1.21
+github.com/wild-work3/ww3-protocol/authflow
+github.com/wild-work3/ww3-protocol/chat
+github.com/wild-work3/ww3-protocol/cli
+github.com/wild-work3/ww3-protocol/errkind
+github.com/wild-work3/ww3-protocol/jsonl
+github.com/wild-work3/ww3-protocol/meta
+github.com/wild-work3/ww3-protocol/plugin
+github.com/wild-work3/ww3-protocol/rpc
+github.com/wild-work3/ww3-protocol/stat

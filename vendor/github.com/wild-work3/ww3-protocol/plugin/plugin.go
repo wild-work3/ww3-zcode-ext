@@ -24,10 +24,10 @@ import (
 	"sync"
 	"time"
 
-	"wild-work3/zcode-ext/internal/protocol/cli"
-	"wild-work3/zcode-ext/internal/protocol/jsonl"
-	"wild-work3/zcode-ext/internal/protocol/meta"
-	"wild-work3/zcode-ext/internal/protocol/rpc"
+	"github.com/wild-work3/ww3-protocol/cli"
+	"github.com/wild-work3/ww3-protocol/jsonl"
+	"github.com/wild-work3/ww3-protocol/meta"
+	"github.com/wild-work3/ww3-protocol/rpc"
 )
 
 // ModeCall 是唯一的运行形态（一 invoke 一进程）。

@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"wild-work3/zcode-ext/internal/protocol/jsonl"
-	"wild-work3/zcode-ext/internal/protocol/rpc"
+	"github.com/wild-work3/ww3-protocol/jsonl"
+	"github.com/wild-work3/ww3-protocol/rpc"
 )
 
 // Proc 是一个被我们自驱动的子进程（插件 daemon/worker、core、gateway）。

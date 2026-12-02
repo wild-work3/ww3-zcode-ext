@@ -20,8 +20,8 @@ import (
 	"strings"
 	"time"
 
-	"wild-work3/zcode-ext/internal/protocol/chat"
-	"wild-work3/zcode-ext/internal/protocol/errkind"
+	"github.com/wild-work3/ww3-protocol/chat"
+	"github.com/wild-work3/ww3-protocol/errkind"
 )
 
 // Emit 是 plugin.Emit 的对等签名（避免 zcode 包反向依赖 protocol/plugin）。

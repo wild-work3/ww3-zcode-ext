@@ -41,6 +41,25 @@ func (m Manifest) HasChannels() bool {
 	return len(m.DefaultChannels) > 0 || m.MultiChannels
 }
 
+// FreeChannelIDs 返回本插件声明为「开箱即用免费/匿名通道」的渠道实例 ID 集合。
+//
+// 供 core 向面板透出「哪些渠道不需要用户添加账号」，从而不出「＋ 添加」按钮、
+// 默认收起其虚拟账号卡片（W3-78）。其它用途一律没有——免费通道照样参与路由、
+// 照样在 /core/channels 里出现，只是不需要人手工登录。
+func (m *Manifest) FreeChannelIDs() map[string]bool {
+	var out map[string]bool
+	for _, d := range m.DefaultChannels {
+		if !d.Free || strings.TrimSpace(d.ID) == "" {
+			continue
+		}
+		if out == nil {
+			out = map[string]bool{}
+		}
+		out[strings.TrimSpace(d.ID)] = true
+	}
+	return out
+}
+
 // 插槽（slot）：宿主侧的插入点。插件通过**能力声明**（而非分类字段）注册到零个或多个插槽。
 // 术语约定：宿主侧插入点叫「插槽/slot」，插件侧对应的声明叫「能力」——二者一一对应，
 // 但视角不同（宿主决定有哪些插槽，插件决定注册哪些能力）。
@@ -123,6 +142,19 @@ type DefaultChannel struct {
 	ID     string         `json:"id"`
 	Name   string         `json:"name"`
 	Config map[string]any `json:"config,omitempty"`
+	// Free 声明本实例是「开箱即用的免费/匿名通道」——装上插件就能直接用，
+	// 不需要用户添加账号（W3-78）。
+	//
+	// 语义与用法：
+	//   - 账号页**不提供「＋ <本实例名>」按钮**（没有可添加的东西）；
+	//   - 出卡片的虚拟账号默认**收起**（可在「显示异常账号」旁单独打开）；
+	//   - 未登录时如果依赖一个并不存在的凭据，插件自己就会报 auth 错，
+	//     所以本字段纯粹是**展示层**语义，不参与路由与选号。
+	//
+	// 现状是每个插件各自造虚拟账号（kilo 的「免费池」、oczen 的「匿名」、
+	// chatgpt 的「匿名通道」），名字与行为不统一；本字段把「这类渠道属于
+	// 开箱即用」这件事变成**机器可读的统一声明**，前端判断"是否要出按钮"只看它。
+	Free bool `json:"free,omitempty"`
 }
 
 // ProtocolRng 协议版本兼容区间。

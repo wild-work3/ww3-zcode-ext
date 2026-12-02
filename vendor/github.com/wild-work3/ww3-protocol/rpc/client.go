@@ -12,7 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"wild-work3/zcode-ext/internal/protocol/jsonl"
+	"github.com/wild-work3/ww3-protocol/jsonl"
 )
 
 // ErrClosed 表示 RPC 连接已关闭。
