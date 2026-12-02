@@ -67,10 +67,13 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: pkg-${{ strategy.job-index }}
+          # 收「发布资产 + 摘要 + manifest」：发布资产是裸二进制，文件名带平台后缀
+          # （windows 是 .exe，linux/darwin 无扩展名）；本机的无后缀产物也一并带上，
+          # 供 publish job 现编一份跑契约校验。用 `*` 通配全部，靠下面的 .sha256 配对校验把关。
           path: |
-            dist/*.zip
-            dist/*.sha256
-            dist/manifest.json
+            dist/*
+            !dist/.data
+            !dist/.mf-helper
           if-no-files-found: error
           retention-days: 7
 
@@ -113,7 +116,8 @@ jobs:
           [ "$tag" = "v$ver" ] || { echo "tag $tag 与 manifest v$ver 不符"; exit 1; }
           for os in windows linux darwin; do
             for arch in amd64 arm64; do
-              [ -f "dist/$id-$ver-$os-$arch.zip" ] || { echo "缺少 $os/$arch 包"; exit 1; }
+              ext=""; [ "$os" = "windows" ] && ext=".exe"
+              [ -f "dist/$id-$ver-$os-$arch$ext" ] || { echo "缺少 $os/$arch 资产"; exit 1; }
             done
           done
           echo "PLUGIN_ID=$id"   >> "$GITHUB_ENV"
@@ -135,7 +139,9 @@ jobs:
           case "$tag" in v*) ;; *) tag="v$tag" ;; esac
           gh release view "$tag" >/dev/null 2>&1 || \
             gh release create "$tag" --title "$tag" --notes "${PLUGIN_ID} ${PLUGIN_VER}"
-          gh release upload "$tag" dist/*.zip dist/*.sha256 --clobber
+          # 只上传本次版本的资产：dist/ 里同时躺着本机重编的裸产物与各平台发布资产，
+          # 全量通配会把别的东西一起传上去（历史上是 dist/*.zip 恰好只有发布包）。
+          gh release upload "$tag" dist/"$PLUGIN_ID-$PLUGIN_VER"-* --clobber
 
       # 以下三步都允许失败：注册表只强制 repo/version/file/sha256，
       # 准入摘要是「锦上添花」，跑不通不该挡住已经发布的二进制。
@@ -171,8 +177,9 @@ jobs:
         run: |
           set -euo pipefail
           args=()
-          for z in dist/"$PLUGIN_ID-$PLUGIN_VER"-*.zip; do
-            b=$(basename "$z" .zip)
+          for z in dist/"$PLUGIN_ID-$PLUGIN_VER"-*; do
+            case "$z" in *.sha256) continue ;; esac
+            b=$(basename "$z"); b="${b%.exe}"
             arch="${b##*-}"; rest="${b%-*}"; os="${rest##*-}"
             args+=(--artifact "$os/$arch=$z")
           done
@@ -199,8 +206,9 @@ jobs:
           branch="plugin/${PLUGIN_ID}-${PLUGIN_VER}"
 
           args=()
-          for z in dist/"$PLUGIN_ID-$PLUGIN_VER"-*.zip; do
-            b=$(basename "$z" .zip)
+          for z in dist/"$PLUGIN_ID-$PLUGIN_VER"-*; do
+            case "$z" in *.sha256) continue ;; esac
+            b=$(basename "$z"); b="${b%.exe}"
             arch="${b##*-}"; rest="${b%-*}"; os="${rest##*-}"
             args+=(--artifact "$os/$arch=$z")
           done

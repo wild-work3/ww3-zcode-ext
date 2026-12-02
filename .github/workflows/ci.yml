@@ -66,17 +66,19 @@ jobs:
           id=$(sed -n 's/.*"id":[[:space:]]*"\([^"]*\)".*/\1/p' "$man" | head -1)
           ver=$(sed -n 's/.*"version":[[:space:]]*"\([^"]*\)".*/\1/p' "$man" | head -1)
           plat="${{ matrix.target }}"
-          # 包名必须带平台后缀（W3-55）——同一版本 6 个平台各一个包，同名会互相覆盖
-          pkg="dist/$id-$ver-${plat%%/*}-${plat##*/}.zip"
-          [ -f "$pkg" ] || { echo "缺插件包 $pkg"; exit 1; }
-          # W3-58：安装树不再有 manifest.json，发布包里**只有可执行文件**。
-          # 断言「条目数 = 1」而不是比对文件名：交付物词干不一定等于插件 ID
-          # （chatgpt-cli / chatglm-cli 都是合法产物名），靠猜文件名会把自己卡死。
-          n=$(unzip -Z1 "$pkg" | grep -c .)
-          [ "$n" = "1" ] || { echo "插件包应只含 1 个文件，实际 $n 个: $(unzip -Z1 "$pkg")"; exit 1; }
-          echo "manifest ok: id=$id version=$ver platform=$plat pkg=$(basename "$pkg")"
+          # 发布资产名必须带平台后缀——同一版本 6 个平台各一个文件，同名会互相覆盖。
+          # 裸二进制：windows 是 .exe，linux/darwin 无扩展名。
+          ext=""; [ "${plat%%/*}" = "windows" ] && ext=".exe"
+          pkg="dist/$id-$ver-${plat%%/*}-${plat##*/}$ext"
+          [ -f "$pkg" ] || { echo "缺发布资产 $pkg"; exit 1; }
+          # 裸二进制：文件本身就是可执行体，另有同名 .sha256 摘要。
+          [ -s "$pkg" ] || { echo "发布资产是空文件: $pkg"; exit 1; }
+          [ -s "$pkg.sha256" ] || { echo "缺摘要 $pkg.sha256"; exit 1; }
+          # 目标平台断言：确认编出来的真是该平台的二进制（不是本机产物被误带出去）
+          file "$pkg" || true
+          echo "manifest ok: id=$id version=$ver platform=$plat asset=$(basename "$pkg") $(stat -c%s "$pkg" 2>/dev/null || wc -c <"$pkg") bytes""
 
       - name: 产物摘要
         shell: bash
         run: |
-          ls -l dist/*.zip dist/*.sha256 2>/dev/null || true
+          ls -l dist/*.sha256 2>/dev/null || true

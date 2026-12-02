@@ -14,7 +14,7 @@
 用法（单平台）：
   python scripts/make_registry_entry.py \
       --manifest dist/manifest.json \
-      --zip dist/workbuddy-1.0.0-windows-amd64.zip \
+      --file dist/workbuddy-1.0.0-windows-amd64.exe \
       --summary conformance-summary.json \
       --repo https://github.com/wild-work3/ww3-zcode-ext \
       --os windows --arch amd64 \
@@ -24,8 +24,8 @@
 用法（多平台，CI 把 6 个平台的产物收齐后跑一次）：
   python scripts/make_registry_entry.py \
       --manifest dist/manifest.json \
-      --artifact windows/amd64=dist/workbuddy-1.0.0-windows-amd64.zip \
-      --artifact linux/arm64=dist/workbuddy-1.0.0-linux-arm64.zip \
+      --artifact windows/amd64=dist/workbuddy-1.0.0-windows-amd64.exe \
+      --artifact linux/arm64=dist/workbuddy-1.0.0-linux-arm64 \
       --summary conformance-summary.json \
       --repo ... --base ... --out ...
 
@@ -87,7 +87,11 @@ def vkey(x):
 
 
 def parse_artifacts(a):
-    """把 --artifact os/arch=path 与单平台 --zip/--os/--arch 统一成 [(os,arch,path)]。"""
+    """把 --artifact os/arch=path 与单平台 --file/--os/--arch 统一成 [(os,arch,path)]。
+
+    path 是发布资产：单文件插件为裸二进制（<id>-<ver>-<os>-<arch>[.exe]），
+    多文件/解释器插件才是 .zip。这里只取 basename 填 versions[].file，不关心形态。
+    """
     out = []
     for spec in a.artifact or []:
         plat, sep, path = spec.partition("=")
@@ -97,13 +101,13 @@ def parse_artifacts(a):
         if not goos or not goarch:
             raise SystemExit("--artifact 平台格式应为 os/arch，实际: %s" % plat)
         out.append((goos.strip(), goarch.strip(), path.strip()))
-    if a.zip:
-        out.append((a.os, a.arch, a.zip))
+    if a.file:
+        out.append((a.os, a.arch, a.file))
     if not out:
-        raise SystemExit("至少要给一个 --artifact os/arch=包 或 --zip")
+        raise SystemExit("至少要给一个 --artifact os/arch=文件 或 --file")
     for _, _, p in out:
         if not os.path.isfile(p):
-            raise SystemExit("包不存在: %s" % p)
+            raise SystemExit("发布资产不存在: %s" % p)
     return out
 
 
@@ -193,7 +197,7 @@ def main():
     ap.add_argument("--manifest", required=True)
     ap.add_argument("--artifact", action="append", default=[],
                     help="os/arch=包路径，可重复（多平台）")
-    ap.add_argument("--zip", default="", help="单平台便捷写法，配合 --os/--arch")
+    ap.add_argument("--file", default="", help="单平台便捷写法（发布资产路径），配合 --os/--arch")
     ap.add_argument("--summary", default="", help="conformance-summary.json（可选）")
     ap.add_argument("--repo", required=True, help="插件仓地址，如 https://github.com/o/r")
     ap.add_argument("--os", default="windows")
