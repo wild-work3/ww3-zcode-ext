@@ -1,4 +1,4 @@
-# github.com/wild-work3/ww3-protocol v1.2.0
+# github.com/wild-work3/ww3-protocol v1.3.2
 ## explicit; go 1.21
 github.com/wild-work3/ww3-protocol/authflow
 github.com/wild-work3/ww3-protocol/chat

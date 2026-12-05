@@ -36,7 +36,7 @@ var Log *cli.Logger
 
 // Manifest 返回插件清单。
 //
-// ⚠ 能力表里**没有** `accounts.checkin`：本渠道的积分领取
+// ⚠ 能力表里**没有** `rewards.claim`：本渠道的积分领取
 // （`POST /api/v1/zcode-plan/billing/claim`）依赖阿里云验证码网页 SDK + headful
 // chromium，且每个 plan 需现 mint 一次性 captcha param，Go 侧无法纯静态移植
 // （见 internal/zcode/constants.go 包注释第 1 条）。**刻意不声明**而不是声明后失败：
@@ -46,7 +46,7 @@ func Manifest() meta.Manifest {
 		ID:              PluginID,
 		Name:            "智谱 ZCode（z.ai）",
 		DefaultChannels: []meta.DefaultChannel{{ID: PluginID, Name: "ZCode", Config: map[string]any{}}},
-		Version:         "1.0.1",
+		Version:         "1.0.2",
 		Protocol:        meta.ProtocolRng{Min: 1, Max: 1},
 		Execution: meta.Execution{
 			Control:      plugin.ModeCall,

@@ -257,11 +257,12 @@ func (a *App) Usage() {
 	fmt.Fprintf(w, "· 开关一律双短横线（`--data`），无单短横线简写；本命令不认的开关、多余位置参数一律直接报错。\n")
 	fmt.Fprintf(w, "· 取值优先级：命令行开关 > WW3_* 环境变量（--help 里标注的 $WW3_*）> 内置默认值；CLI/env 覆盖不落盘。\n")
 	if a.find("call") != nil {
-		fmt.Fprintf(w, "· 数据目录：`--data` > $WW3_DATA > 本程序所在目录（绝不回退当前工作目录）；其下固定子目录 auths/ logs/ stat/。\n")
+		fmt.Fprintf(w, "· 数据目录：`--data` > $WW3_DATA > 本程序所在目录（绝不回退当前工作目录）；其下固定子目录 auths/ logs/ stats/。\n")
 		fmt.Fprintf(w, "· stdout 只输出协议帧或命令正文；日志、汇总行、诊断一律走 stderr 与 <data>/logs/（每行 fsync）。\n")
 		fmt.Fprintf(w, "· 凭据只由插件读写 <data>/auths/，绝不经 IPC 或命令行传递；日志落盘前一律脱敏。\n")
 	}
 	fmt.Fprintf(w, "· 帮助：`--help` / `-h` / `help`（也可 `%s help <command>`）；输出走 stdout 可重定向。\n", n)
+	fmt.Fprintf(w, "· 调试：`--trace off|on|verbose`（缺省 off）。on 只提日志级别（可以长期开，不含凭据与正文）；verbose 再加完整报文落盘（含明文凭据，仅临时排障）。任意位置可用，全链透传。\n")
 	if a.ver != nil {
 		fmt.Fprintf(w, "· 版本：`--version` 在任意位置可用（含不给命令名）。\n")
 	}
@@ -388,18 +389,18 @@ func (a *App) Parse(args []string) (*Command, error) {
 		a.Usage()
 		return nil, ErrHelp
 	}
-	// --trace 是**全组件通用调试开关**（W3-59）：任意位置出现即开启请求/响应落盘，
-	// 并通过 WW3_TRACE 环境变量向子进程传播，因此 gateway 打开后 core 与所有
-	// 渠道/拦截器插件都会跟着开。它不写进各命令的 FlagSet（否则每个命令都要重复注册，
-	// 且 `x.exe --trace` 这种不带命令名的写法会落到缺省命令解析里）。
-	for i := 0; i < len(args); i++ {
-		if args[i] == "--trace" {
-			SetTrace(true)
-			args = append(append([]string{}, args[:i]...), args[i+1:]...) // 从参数里摘掉，各命令的 FlagSet 不认它
-			i--
-		}
+	// `--trace off|on|verbose` 是**全组件通用调试级别**（W3-59 → W3-87 三级化）：任意位置出现
+	// 即生效，并通过 WW3_TRACE 环境变量向子进程传播，因此 gateway 打开后 core 与所有渠道/
+	// 拦截器插件都会跟着开。它不写进各命令的 FlagSet（否则每个命令都要重复注册，且
+	// `x.exe --trace` 这种不带命令名的写法会落到缺省命令解析里）。
+	//
+	// 历史写法仍被接受（不静默失效，见 trace.go 文件头）：裸 `--trace` = verbose，
+	// `--debug` = on。但它们已弃用，帮助与文档不再列出。
+	args, err := a.parseTraceArgs(args)
+	if err != nil {
+		return nil, err
 	}
-	if len(args) == 0 { // 只给了 --trace：落到缺省命令
+	if len(args) == 0 { // 只给了调试开关：落到缺省命令
 		if a.Def == "" {
 			a.Usage()
 			return nil, ErrHelp

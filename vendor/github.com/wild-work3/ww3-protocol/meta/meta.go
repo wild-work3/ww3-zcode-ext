@@ -18,7 +18,7 @@ type Manifest struct {
 	// DefaultChannels 声明安装后应存在的渠道实例；空表表示不自动创建。
 	// initialize 返回同一份 Manifest，旧插件不带此字段仍可正常运行。
 	DefaultChannels []DefaultChannel `json:"default_channels,omitempty"`
-	// MultiChannels=true：本插件的渠道实例由用户在面板里自建（可任意多个），不靠 default_channels 预置。
+	// MultiChannels=true：允许用户自建多个渠道实例；与插件凭据添加无关。
 	// 实例 ID 就是模型命名空间前缀（custom-api 这类「一个端点 = 一个前缀」的渠道；W3-44）。
 	MultiChannels bool   `json:"multi_channels,omitempty"`
 	Icon          string `json:"icon,omitempty"`
@@ -34,31 +34,12 @@ type Manifest struct {
 
 // HasChannels 报告本插件是否声明渠道实例（default_channels 或 multi_channels）。
 //
-// 「渠道」不再是插件的一等分类（无 kind 字段）；一个插件只要能承载渠道实例
-// （预置 default_channels 或由用户自建 multi_channels），core 就能为它建渠道实例。
-// 拦截器、纯工具插件等不声明渠道实例的插件返回 false。
+// 仅用于渠道实例创建/展示，不可用作凭据添加资格。插件凭据独立于渠道及池，
+// 添加资格由插件 auth.methods 决定（工具插件也可持有凭据）。
 func (m Manifest) HasChannels() bool {
 	return len(m.DefaultChannels) > 0 || m.MultiChannels
 }
 
-// FreeChannelIDs 返回本插件声明为「开箱即用免费/匿名通道」的渠道实例 ID 集合。
-//
-// 供 core 向面板透出「哪些渠道不需要用户添加账号」，从而不出「＋ 添加」按钮、
-// 默认收起其虚拟账号卡片（W3-78）。其它用途一律没有——免费通道照样参与路由、
-// 照样在 /core/channels 里出现，只是不需要人手工登录。
-func (m *Manifest) FreeChannelIDs() map[string]bool {
-	var out map[string]bool
-	for _, d := range m.DefaultChannels {
-		if !d.Free || strings.TrimSpace(d.ID) == "" {
-			continue
-		}
-		if out == nil {
-			out = map[string]bool{}
-		}
-		out[strings.TrimSpace(d.ID)] = true
-	}
-	return out
-}
 
 // 插槽（slot）：宿主侧的插入点。插件通过**能力声明**（而非分类字段）注册到零个或多个插槽。
 // 术语约定：宿主侧插入点叫「插槽/slot」，插件侧对应的声明叫「能力」——二者一一对应，
@@ -142,18 +123,18 @@ type DefaultChannel struct {
 	ID     string         `json:"id"`
 	Name   string         `json:"name"`
 	Config map[string]any `json:"config,omitempty"`
-	// Free 声明本实例是「开箱即用的免费/匿名通道」——装上插件就能直接用，
-	// 不需要用户添加账号（W3-78）。
+	// Anonymous 声明本实例**没有凭据也能工作**（匿名/免费池通道，W3-87）。
 	//
-	// 语义与用法：
-	//   - 账号页**不提供「＋ <本实例名>」按钮**（没有可添加的东西）；
-	//   - 出卡片的虚拟账号默认**收起**（可在「显示异常账号」旁单独打开）；
-	//   - 未登录时如果依赖一个并不存在的凭据，插件自己就会报 auth 错，
-	//     所以本字段纯粹是**展示层**语义，不参与路由与选号。
+	// 这是**能力事实**，不是展示偏好：它说「这个实例未登录也可调用」。
+	// 装上插件、渠道实例被 core 补建出来之后即可直接使用。
 	//
-	// 现状是每个插件各自造虚拟账号（kilo 的「免费池」、oczen 的「匿名」、
-	// chatgpt 的「匿名通道」），名字与行为不统一；本字段把「这类渠道属于
-	// 开箱即用」这件事变成**机器可读的统一声明**，前端判断"是否要出按钮"只看它。
+	// 仅描述实例无凭据可用，不决定插件能否添加凭据。
+	// 模型级免费由 models.list 的 pricing 表达。
+	Anonymous bool `json:"anonymous,omitempty"`
+
+	// Free 是旧 manifest 的读取兼容字段；free:true 表示匿名实例，
+	// 不表示插件不能添加凭据。新插件请使用 Anonymous。
+	// Deprecated: use Anonymous.
 	Free bool `json:"free,omitempty"`
 }
 
@@ -211,14 +192,33 @@ func contains(list []string, s string) bool {
 // W3-30 的 systemone.decide / images.generate 是标准可选能力，**不走**本机制（它们有自己的
 // /v1/* 端点与 capabilities.control 声明）。
 type Tool struct {
-	ID             string          `json:"id"`                        // ^[a-z][a-z0-9-]{1,40}$，插件内唯一
-	Description    string          `json:"description"`               // 注入目录/手册/OpenAPI 用的描述
-	Params         json.RawMessage `json:"params,omitempty"`          // 参数 JSON Schema（顶层必为 object）
-	Method         string          `json:"method"`                    // 必填：控制面方法名，必须在 capabilities.control 声明
-	Output         string          `json:"output,omitempty"`          // json | text（空 = json：原样回 result）
-	TimeoutSeconds int             `json:"timeout_seconds,omitempty"` // 0 = 用调用方默认
-	DefaultEnabled bool            `json:"default_enabled,omitempty"` // true = 安装即启用；缺省 false（人审）
+	ID              string          `json:"id"`                         // ^[a-z][a-z0-9-]{1,40}$，插件内唯一
+	Description     string          `json:"description"`                // 注入目录/手册/OpenAPI 用的描述
+	Params          json.RawMessage `json:"params,omitempty"`           // 参数 JSON Schema（顶层必为 object）
+	Method          string          `json:"method"`                     // 必填：控制面方法名，必须在 capabilities.control 声明
+	Output          string          `json:"output,omitempty"`           // json | text（空 = json：原样回 result）
+	TimeoutSeconds  int             `json:"timeout_seconds,omitempty"`  // 0 = 用调用方默认
+	DefaultEnabled  bool            `json:"default_enabled,omitempty"`  // 旧 manifest 兼容；新声明使用 enable_policy
+	EnablePolicy    string          `json:"enable_policy,omitempty"`    // required | default_on | default_off；空值兼容旧 default_enabled
+	AccountRequired bool            `json:"account_required,omitempty"` // core 绑定渠道并注入 uid/config
 }
+
+// EffectiveEnablePolicy 兼容旧 manifest；新策略优先于 default_enabled。
+func (t Tool) EffectiveEnablePolicy() string {
+	if t.EnablePolicy != "" {
+		return t.EnablePolicy
+	}
+	if t.DefaultEnabled {
+		return ToolRequiredDefaultOn
+	}
+	return ToolRequiredDefaultOff
+}
+
+const (
+	ToolRequired           = "required"
+	ToolRequiredDefaultOn  = "default_on"
+	ToolRequiredDefaultOff = "default_off"
+)
 
 // Tool 的 Output 取值（空串视同 json）。
 //
@@ -265,6 +265,11 @@ func (t Tool) Validate() error {
 		default:
 			return fmt.Errorf("工具 %s: output 非法 %q（应 json|text）", t.ID, t.Output)
 		}
+	}
+	switch t.EnablePolicy {
+	case "", ToolRequired, ToolRequiredDefaultOn, ToolRequiredDefaultOff:
+	default:
+		return fmt.Errorf("工具 %s: enable_policy 非法 %q（应 required|default_on|default_off）", t.ID, t.EnablePolicy)
 	}
 	if t.TimeoutSeconds < 0 {
 		return fmt.Errorf("工具 %s: timeout_seconds 不能为负", t.ID)

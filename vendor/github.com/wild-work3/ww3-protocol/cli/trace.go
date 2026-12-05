@@ -1,25 +1,35 @@
 package cli
 
-// trace.go 请求/响应落盘（诊断用，W3-59）。
+// trace.go 统一的**调试级别**开关（W3-59 引入落盘，W3-87 收敛为三级）。
 //
 // 为什么需要：联调时「模型答错了 / 上游 401 / 为什么没走这个渠道」这类问题，
 // 只看一行 `model=xx msgs=3` 的摘要根本复盘不了。旧版靠用户手工抓包；
-// ww3 的多进程架构里抓包更麻烦（gateway → core → 插件三层 stdio）。
-// 因此提供统一的落盘通道：每个请求一份 JSONL，按时间顺序记录入站请求、
-// 上游 HTTP 请求/响应、流式帧、以及各层的判定（路由/降级/错误分类）。
+// ww3 的多进程架构里抓包更麻烦（gateway → core → 插件三层 stdio），
+// 因此提供一条统一的开关：一次开启，全链生效。
 //
-// 开关：环境变量 `WW3_TRACE=1`（或各组件自己的 `--trace`）。**默认关闭**——
-// 它写完整请求体与模型输出正文，持续开启会产生磁盘噪音，属于排障工具。
-// `--trace` 是**契约级调试开关**：gateway 打开后会把它传给 core，core 再通过
-// `WW3_TRACE=1` 传给所有渠道/拦截器插件，因此一次开启即全链生效。
+// 三级（取代早期的 `--trace` + `--debug` 两个布尔开关）：
+//
+//	off      —— 什么都不额外记录（缺省）
+//	on       —— 提高日志级别：路由/换号/降级原因、上游状态码、首字节与总耗时、
+//	            重试次数、错误分类。**不含正文与凭据**，可以建议终端用户长期开着、
+//	            出问题时把 <data>/logs/ 回传。
+//	verbose  —— 在 on 的基础上再落**完整报文**：入站请求体、上游 HTTP 请求/响应、
+//	            流式帧、各层判定，写 <data>/logs/trace@<name>@<YYYYMMDD>.jsonl。
+//	            体积大、含明文凭据（Authorization/Cookie），仅临时排障用。
+//
+// 为什么要分三级而不是两个开关：两者本是同一条「调试详细度」轴上的两档，
+// 拆成两个布尔就会出现「开了 trace 却关着 debug」这种自相矛盾的组合（实测配置 UI 上
+// 用户确实会这么点）。三级只有一个事实，UI 也就是一个下拉框。
+//
+// 开关形式：`--trace off|on|verbose`（任意位置），或环境变量 `WW3_TRACE=off|on|verbose`。
+// **旧写法仍然接受**（不静默失效）：裸 `--trace` 视同 `verbose`（保持 W3-59 的语义），
+// `--debug` 视同 `on`（保持 W3-84 的语义），`WW3_DEBUG=1` 也映射为 `on`。
+// 但**弃用**：帮助文本、文档与配置 UI 都不再列出它们。
 //
 // **不做脱敏**（用户 m00670 定案）：脱敏要对 body 做一遍 JSON 反序列化+再序列化，
-// 在 30MiB 级别的请求体上是实打实的开销，而这个开关本来就是排障时临时打开、
+// 在 30MiB 级别的请求体上是实打实的开销，而这个级别本来就是排障时临时打开、
 // 面向本机个人使用的。头信息按原样落盘（Authorization/Cookie 会有明文）。
 // 若需要「可长期留存的审计日志」，那是另一套东西，不要复用本开关。
-//
-// 单个字段上限 traceFieldCap：超长（base64 图片、超大 tool 结果）截断并标注总长度，
-// 避免一个 1.6MB 截图把日志撑爆。截断直接作用在**原始字节**上，不做编解码。
 
 import (
 	"bytes"
@@ -28,6 +38,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -35,26 +46,105 @@ import (
 // traceFieldCap 单个字段/正文体的落盘上限（字节）。
 const traceFieldCap = 512 << 10
 
-// traceOn 进程级开关（初值读环境变量；`--trace` / SetTrace 可再次打开）。
-var traceOn = os.Getenv("WW3_TRACE") == "1" || os.Getenv("WW3_TRACE") == "true"
+// TraceLevel 调试详细度（三级，见文件头）。
+type TraceLevel int
 
-// TraceEnabled 当前进程是否开启请求/响应落盘。
-func TraceEnabled() bool { return traceOn }
+const (
+	TraceOff     TraceLevel = iota // 都不额外记录
+	TraceOn                        // 只提日志级别，不含正文与凭据
+	TraceVerbose                   // 再加完整报文落盘（含明文凭据）
+)
 
-// SetTrace 运行时开关（`--trace` 用；同时导出 WW3_TRACE 让子进程继承）。
-//
-// 契约要求「一次开启全链生效」：插件都是 core 的子进程，`exec` 默认继承父进程环境，
-// 所以这里把环境变量写下去，core 拉起的渠道/拦截器插件即自动开启。
-func SetTrace(on bool) {
-	traceOn = on
-	if on {
-		_ = os.Setenv("WW3_TRACE", "1")
-	} else {
-		_ = os.Unsetenv("WW3_TRACE")
+// String 便于日志/帮助里显示。
+func (l TraceLevel) String() string {
+	switch l {
+	case TraceOn:
+		return "on"
+	case TraceVerbose:
+		return "verbose"
+	default:
+		return "off"
 	}
 }
 
-// Tracer 一个组件的 trace 写入器（并发安全，每行 fsync）。
+// ParseTraceLevel 解析开关值。空串/未知值返回 TraceOff 与 false（调用方据此报错）。
+func ParseTraceLevel(s string) (TraceLevel, bool) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "off", "0", "false", "no":
+		return TraceOff, true
+	case "on", "1", "true", "yes":
+		return TraceOn, true
+	case "verbose", "2", "all":
+		return TraceVerbose, true
+	}
+	return TraceOff, false
+}
+
+// traceLvl 进程级开关。初值读环境变量，并兼容历史变量（见文件头「旧写法仍然接受」）。
+var traceLvl = envTraceLevel()
+
+func envTraceLevel() TraceLevel {
+	if v := os.Getenv("WW3_TRACE"); v != "" {
+		// 历史形态 WW3_TRACE=1 等价于 verbose（W3-59 原本就是「落完整报文」）。
+		if v == "1" || strings.EqualFold(v, "true") {
+			return TraceVerbose
+		}
+		if l, ok := ParseTraceLevel(v); ok {
+			return l
+		}
+	}
+	if v := os.Getenv("WW3_DEBUG"); v == "1" || strings.EqualFold(v, "true") {
+		return TraceOn // 历史 WW3_DEBUG=1 → on（W3-84 原本就是「只提日志级别」）
+	}
+	return TraceOff
+}
+
+// TraceLevelOf 当前调试级别。
+func TraceLevelOf() TraceLevel { return traceLvl }
+
+// TraceEnabled 是否需要落完整报文（等价于 level == verbose）。
+// 保留这个名字是因为大量调用点只关心「要不要挂 Tracer」。
+func TraceEnabled() bool { return traceLvl >= TraceVerbose }
+
+// DebugEnabled 是否需要提日志级别（等价于 level >= on）。
+func DebugEnabled() bool { return traceLvl >= TraceOn }
+
+// SetTraceLevel 设置级别并把同一个值导出给子进程（契约要求「一次开启全链生效」）。
+func SetTraceLevel(l TraceLevel) {
+	traceLvl = l
+	_ = os.Setenv("WW3_TRACE", l.String())
+	// 历史变量必须同步清掉，否则子进程的 envTraceLevel 会把它当成有效值，
+	// 出现「父进程 off 但子进程 on」这类无法解释的现象。
+	if l == TraceOff {
+		_ = os.Unsetenv("WW3_DEBUG")
+	}
+}
+
+// SetTrace 兼容旧调用（W3-59 的布尔语义）：true = verbose。
+//
+// Deprecated: 新代码用 SetTraceLevel。
+func SetTrace(on bool) {
+	if on {
+		SetTraceLevel(TraceVerbose)
+		return
+	}
+	SetTraceLevel(TraceOff)
+}
+
+// SetDebug 兼容旧调用（W3-84 的布尔语义）：true = on。
+//
+// Deprecated: 新代码用 SetTraceLevel。
+func SetDebug(on bool) {
+	if on && traceLvl < TraceOn {
+		SetTraceLevel(TraceOn)
+		return
+	}
+	if !on && traceLvl == TraceOn {
+		SetTraceLevel(TraceOff)
+	}
+}
+
+// Tracer 一个组件的 trace 写入器（并发安全，每行 fsync）。仅在 verbose 级别下非 nil。
 //
 // name 用来区分来源（gateway / core / workbuddy …），进文件名，便于多进程混写后过滤。
 type Tracer struct {
@@ -66,9 +156,10 @@ type Tracer struct {
 	buf  bytes.Buffer // 复用拼行缓冲，避免每次分配
 }
 
-// Trace 返回组件的 tracer；未开启或 dataDir 为空时返回 nil（调用方直接链式调用即可）。
+// Trace 返回组件的 tracer；级别不是 verbose 或 dataDir 为空时返回 nil
+// （调用方直接链式调用即可，nil 接收者全部安全）。
 func Trace(dataDir, name string) *Tracer {
-	if !traceOn || dataDir == "" {
+	if !TraceEnabled() || dataDir == "" {
 		return nil
 	}
 	t := &Tracer{name: name, dir: filepath.Join(dataDir, SubLogs)}
@@ -281,6 +372,16 @@ func (t *Tracer) Close() {
 		_ = t.f.Close()
 		t.f = nil
 	}
+}
+
+// DebugfIf 在级别 >= on 时写一条 DEBUG 级日志；未开启时直接返回（nil 接收者也安全）。
+//
+// 这是给各组件用的便捷入口：不需要自己判 DebugEnabled 再分支。
+func (l *Logger) DebugfIf(format string, a ...any) {
+	if !DebugEnabled() {
+		return
+	}
+	l.Debugf(format, a...)
 }
 
 // RequestID 生成一个短请求 ID（trace 里用来把多行串起来）。
